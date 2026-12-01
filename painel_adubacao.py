@@ -67,13 +67,19 @@ ADUB_CSS = """
 .adub-map-col [data-testid="stFoliumMap"] iframe,
 .adub-map-col [data-testid="stIFrame"] iframe{
  border:1px solid rgba(201,162,39,.35)!important;border-radius:12px!important;
- box-shadow:0 12px 32px rgba(0,0,0,.45)!important;}
+ box-shadow:0 12px 32px rgba(0,0,0,.45)!important;min-height:640px!important;}
+.adub-map-toolbar{
+ display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+ margin:4px 0 6px;}
+.adub-map-toolbar .adub-map-hint{font-size:11px;color:var(--sigcf-label);line-height:1.35;max-width:72%;}
 .adub-map-leg{
  display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:8px 0 0;
  padding:8px 12px;border:1px solid var(--sigcf-border);border-radius:10px;background:#101a11;}
 .adub-map-leg span{font-size:10px;color:var(--sigcf-label);letter-spacing:.08em;text-transform:uppercase;}
-.adub-scale{display:flex;height:10px;border-radius:5px;overflow:hidden;flex:1;min-width:140px;max-width:280px;}
+.adub-scale{display:flex;height:12px;border-radius:6px;overflow:hidden;flex:1;min-width:160px;max-width:320px;
+ border:1px solid rgba(201,162,39,.2);}
 .adub-scale i{display:block;flex:1;height:100%;}
+.adub-scale-meta{font-size:10px;color:var(--sigcf-gold);letter-spacing:.04em;white-space:nowrap;}
 .adub-side{
  background:linear-gradient(165deg,#0e1610 0%,#121c14 100%);
  border:1px solid var(--sigcf-border);border-radius:12px;
@@ -267,10 +273,11 @@ def _estilo_poligono(
             "fillOpacity": 0.62,
         }
     return {
-        "fillColor": _COR_PEND,
-        "color": "#8a8070",
-        "weight": 1.2,
-        "fillOpacity": 0.42,
+        "fillColor": "#1a221c",
+        "color": "#9a8a72",
+        "weight": 1.6,
+        "fillOpacity": 0.55,
+        "dashArray": "4 3",
     }
 
 
@@ -324,6 +331,31 @@ def _apps_por_talhao(apps: pd.DataFrame) -> dict[str, pd.DataFrame]:
     return out
 
 
+def _tooltip_curto(cod: str, row: pd.Series, kg: float) -> str:
+    proj = html.escape(str(row.get("projeto_carga") or "—")[:48])
+    kg_s = f"{float(kg):,.0f} kg".replace(",", ".") if kg > 0 else "Sem kg no período"
+    return f"<b>Talhão {html.escape(cod)}</b><br>{proj}<br><span style='color:#d4b83d'>{kg_s}</span>"
+
+
+def _label_div(cod: str, kg: float, selecionado: bool, destaque: bool) -> str:
+    if selecionado:
+        kg_ln = f"<span style='font-size:8px;opacity:.92'>{kg:,.0f} kg</span>".replace(",", ".") if kg else ""
+        return (
+            f"<div style='text-align:center;min-width:2.5em;padding:3px 6px;"
+            f"border:2px solid #fff8dc;border-radius:8px;background:rgba(8,14,10,.72);"
+            f"font-size:11px;color:#fff8dc;font-weight:800;line-height:1.2;"
+            f"text-shadow:0 0 6px #000;box-shadow:0 0 12px rgba(212,184,61,.45);'>"
+            f"{html.escape(cod)}{kg_ln}</div>"
+        )
+    if destaque:
+        return (
+            f"<div style='font-size:9px;color:#f0e6c8;font-weight:700;"
+            f"text-shadow:0 0 4px #000,0 0 2px #000;letter-spacing:.02em'>"
+            f"{html.escape(cod)}</div>"
+        )
+    return ""
+
+
 def _tooltip_html(cod: str, row: pd.Series, apps_grp: pd.DataFrame | None) -> str:
     proj = row.get("projeto_carga") or ""
     lines = [f"<b>Talhão {cod}</b>", proj, ""]
@@ -373,30 +405,34 @@ def _card_aplicacao_html(ap: pd.Series) -> str:
     )
 
 
-def _folium_mapa(df: pd.DataFrame, apps: pd.DataFrame, sel_cod: str | None = None) -> folium.Map | None:
+def _folium_mapa(
+    df: pd.DataFrame,
+    apps: pd.DataFrame,
+    sel_cod: str | None = None,
+) -> tuple[folium.Map, dict] | None:
     if df.empty:
         return None
     por_tal = _apps_por_talhao(apps)
     kg_map = _kg_por_talhao(apps)
-    vals = list(kg_map.values())
+    vals = [v for v in kg_map.values() if v > 0]
     kg_min = min(vals) if vals else 0.0
     kg_max = max(vals) if vals else 0.0
+    destaques = set(
+        c for c, _ in sorted(kg_map.items(), key=lambda x: x[1], reverse=True)[:14] if _ > 0
+    )
 
     m = folium.Map(
-        tiles="OpenStreetMap",
+        tiles=_TILE_SAT,
+        attr=_TILE_ATTR,
         zoom_control=True,
         location=[-22.05, -50.55],
         zoom_start=12,
         control_scale=True,
         prefer_canvas=True,
+        min_zoom=10,
+        max_zoom=17,
     )
-    folium.TileLayer(
-        tiles=_TILE_SAT,
-        attr=_TILE_ATTR,
-        name="Satélite Esri",
-        overlay=False,
-        control=True,
-    ).add_to(m)
+
     for _, row in df.iterrows():
         try:
             gj = json.loads(row["geojson"]) if isinstance(row["geojson"], str) else row["geojson"]
@@ -410,9 +446,10 @@ def _folium_mapa(df: pd.DataFrame, apps: pd.DataFrame, sel_cod: str | None = Non
         folium.GeoJson(
             gj,
             style_function=lambda _x, e=estilo: dict(e),
-            tooltip=folium.Tooltip(
+            tooltip=folium.Tooltip(_tooltip_curto(cod, row, kg), sticky=False),
+            popup=folium.Popup(
                 _tooltip_html(cod, row, por_tal.get(str(cod))),
-                sticky=True,
+                max_width=320,
             ),
         ).add_to(m)
         if isinstance(gj, dict) and gj.get("type") in ("Polygon", "MultiPolygon"):
@@ -428,24 +465,25 @@ def _folium_mapa(df: pd.DataFrame, apps: pd.DataFrame, sel_cod: str | None = Non
                     lat = sum(p[1] for p in pts) / len(pts)
                     lng = sum(p[0] for p in pts) / len(pts)
             if lat is not None and lng is not None:
-                folium.Marker(
-                    [lat, lng],
-                    icon=folium.DivIcon(
-                        html=(
-                            f"<div style='font-size:10px;color:#fff8dc;"
-                            f"text-shadow:0 0 4px #000,0 0 2px #000;font-weight:700;"
-                            f"letter-spacing:.02em'>{cod}</div>"
-                        )
-                    ),
-                ).add_to(m)
-    folium.LayerControl(collapsed=True).add_to(m)
+                sel = bool(sel_cod and cod == str(sel_cod))
+                lbl = _label_div(cod, kg, sel, cod in destaques)
+                if lbl:
+                    folium.Marker(
+                        [lat, lng],
+                        icon=folium.DivIcon(
+                            html=lbl,
+                            icon_size=(48, 28) if sel else (36, 14),
+                            icon_anchor=(24, 14) if sel else (18, 7),
+                        ),
+                    ).add_to(m)
     try:
         b = m.get_bounds()
         if b and len(b) == 2:
-            m.fit_bounds(b, padding=(28, 28))
+            m.fit_bounds(b, padding=(32, 32))
     except (ValueError, TypeError):
         pass
-    return m
+    meta = {"kg_min": kg_min, "kg_max": kg_max, "n_destaques": len(destaques)}
+    return m, meta
 
 
 def _detalhe_talhao(apps: pd.DataFrame, cod: str) -> pd.DataFrame:
@@ -554,7 +592,7 @@ def render_adubacao(client, altair_base=None) -> None:
         unsafe_allow_html=True,
     )
 
-    col_map, col_side = st.columns([1.62, 1], gap="medium")
+    col_map, col_side = st.columns([1.78, 1], gap="medium")
 
     opcoes = (
         sorted(mapa["talhao_codigo"].dropna().astype(str).unique()) if not mapa.empty else []
@@ -580,7 +618,14 @@ def render_adubacao(client, altair_base=None) -> None:
     with col_map:
         st.markdown('<div class="adub-map-col">', unsafe_allow_html=True)
         st.markdown('<div class="sec">Mapa da fazenda</div>', unsafe_allow_html=True)
-        st.caption("Contorno dourado · cor interna = intensidade (kg no período). Clique no talhão para detalhes.")
+        st.markdown(
+            '<div class="adub-map-toolbar">'
+            "<span class='adub-map-hint'>Satélite Esri · intensidade = kg no período filtrado · "
+            "clique no polígono ou use o painel à direita · rótulos: talhão selecionado e maiores saídas.</span>"
+            "</div>",
+            unsafe_allow_html=True,
+        )
+        lo_s, hi_s = "0 kg", "—"
         if not _MAPA_OK:
             st.error("Instale: pip install folium streamlit-folium")
         elif poli.empty:
@@ -593,14 +638,21 @@ def render_adubacao(client, altair_base=None) -> None:
                 + (f" Detalhe: {err}" if err else "")
             )
         else:
-            m = _folium_mapa(poli, apps, sel_atual)
-            if m is None:
+            built = _folium_mapa(poli, apps, sel_atual)
+            if built is None:
                 st.warning("Nenhuma geometria para exibir.")
             else:
+                m, meta = built
+                kg_lo = float(meta.get("kg_min") or 0)
+                kg_hi = float(meta.get("kg_max") or 0)
+                tb1, tb2 = st.columns([4, 1])
+                with tb2:
+                    if st.button("Enquadrar fazenda", use_container_width=True, key="adub_fit_map"):
+                        st.rerun()
                 map_out = st_folium(
                     m,
                     width=None,
-                    height=600,
+                    height=640,
                     use_container_width=True,
                     returned_objects=["last_clicked"],
                     key="adub_folium_map",
@@ -611,21 +663,26 @@ def render_adubacao(client, altair_base=None) -> None:
                     if cod and cod != sel_atual:
                         st.session_state.adub_talhao_sel = cod
                         st.rerun()
-        st.markdown(
+                lo_s = fmt_br(kg_lo, 0, " kg") if kg_hi > 0 else "0 kg"
+                hi_s = fmt_br(kg_hi, 0, " kg") if kg_hi > 0 else "—"
+        if not poli.empty and _MAPA_OK:
+            st.markdown(
             '<div class="adub-map-leg">'
-            '<span>Menor saída</span>'
+            f'<span class="adub-scale-meta">{lo_s}</span>'
+            '<p style="margin:0 6px 0;font-size:10px;color:var(--sigcf-label)">menor</p>'
             '<div class="adub-scale" aria-hidden="true">'
             '<i style="background:#2d5a3a"></i>'
             '<i style="background:#5a9e4d"></i>'
             '<i style="background:#d4b83d"></i>'
             '<i style="background:#d96b4a"></i>'
             "</div>"
-            "<span>Maior saída (kg período)</span>"
-            '<span style="margin-left:auto">'
-            f'<i class="adub-dot" style="background:{_COR_PEND}"></i> sem adubação no período</span>'
+            f'<p style="margin:0 6px 0;font-size:10px;color:var(--sigcf-label)">maior</p>'
+            f'<span class="adub-scale-meta">{hi_s}</span>'
+            '<span style="margin-left:auto;font-size:10px;color:var(--sigcf-label)">'
+            f'<i class="adub-dot" style="background:{_COR_PEND}"></i> sem adubação · tracejado</span>'
             "</div>",
             unsafe_allow_html=True,
-        )
+            )
         st.markdown("</div>", unsafe_allow_html=True)
 
     with col_side:

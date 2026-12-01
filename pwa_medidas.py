@@ -11,9 +11,11 @@ __all__ = [
     "carregar_medidas_api",
     "carregar_bruto",
     "montar_medidas",
+    "carregar_kpi_ordem_servico",
     "datas_disponiveis",
     "fmt_br",
     "fmt_moeda",
+    "OS_OFICINA_DESDE",
 ]
 
 import re
@@ -22,6 +24,9 @@ from decimal import Decimal
 
 import pandas as pd
 
+# Alinhado ao início do PWA campo; OS retroativas antes disso não entram no KPI oficina.
+OS_OFICINA_DESDE = date(2026, 11, 9)
+
 HORIMETRO_MAX_H = 16.0
 PAGE = 1000
 
@@ -29,6 +34,7 @@ PAGE = 1000
 # lançamento de campo é diurno; hora invertida é erro de seq, não overnight.
 FECHA_CLIMA = {"RETORNO_OPERACAO", "FIM_OPERACAO", "FINALIZAR_TALHAO"}
 FECHA_MEC = {"RETORNO_OPERACAO"}
+FECHA_TEC = {"RETORNO_OPERACAO", "INICIO_OPERACAO", "FIM_OPERACAO", "FINALIZAR_TALHAO"}
 FECHA_ALMOCO = {"RETORNO_ALMOCO"}
 
 TRABALHO_INI = {"INICIO_OPERACAO", "RETORNO_ALMOCO", "RETORNO_OPERACAO"}
@@ -36,6 +42,7 @@ TRABALHO_FIM = {
     "PARADA_ALMOCO",
     "PARADA_CLIMA",
     "PARADA_MECANICA",
+    "PARADA_TECNICA",
     "PARADA_PREPARO_INSUMOS",
     "FIM_OPERACAO",
     "FINALIZAR_TALHAO",
@@ -63,6 +70,58 @@ def fmt_br(v, casas=1, sufixo="") -> str:
         return "—"
     s = f"{n:,.{casas}f}".replace(",", "X").replace(".", ",").replace("X", ".")
     return f"{s}{sufixo}"
+
+
+def delta_horimetro(ini, fim):
+    if ini is None or fim is None:
+        return None
+    try:
+        dlt = float(fim) - float(ini)
+    except (TypeError, ValueError):
+        return None
+    if dlt < 0 or dlt > HORIMETRO_MAX_H:
+        return None
+    return round(dlt, 2)
+
+
+def hr_motor_inicio_turno(hori_turno, eventos: list[dict], desloc: list[dict]):
+    """Primeiro HR com motor em uso: INICIO_OPERACAO ou chegada no desloc; senão HORI turno."""
+    hrs_ini = [
+        float(e["horimetro"])
+        for e in eventos
+        if e.get("codigo_evento") == "INICIO_OPERACAO" and e.get("horimetro") is not None
+    ]
+    if hrs_ini:
+        return min(hrs_ini)
+    hrs_ch = [
+        float(d["horimetro_chegada"])
+        for d in desloc
+        if d.get("horimetro_chegada") is not None
+    ]
+    if hrs_ch:
+        return min(hrs_ch)
+    try:
+        return float(hori_turno) if hori_turno is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _soma_hr_produtiva_eventos(evs: list[dict]) -> float:
+    evs = sorted(evs, key=lambda e: (e.get("seq") or 0, str(e.get("hora") or "")))
+    total = 0.0
+    for i, ev in enumerate(evs):
+        if i + 1 >= len(evs):
+            break
+        nxt = evs[i + 1]
+        cod = ev.get("codigo_evento") or ""
+        ncod = nxt.get("codigo_evento") or ""
+        if cod in TRABALHO_INI and ncod in TRABALHO_FIM and not (
+            cod == "RETORNO_OPERACAO" and ncod == "RETORNO_OPERACAO"
+        ):
+            d = delta_horimetro(ev.get("horimetro"), nxt.get("horimetro"))
+            if d is not None:
+                total += d
+    return round(total, 2)
 
 
 def hora_operada_horimetro(hori, horf):
@@ -140,9 +199,9 @@ def _fetch_in(sb, table: str, select: str, col: str, ids: list, extra=None) -> l
 
 def _pares_turno(eventos: list[dict]) -> dict:
     evs = sorted(eventos, key=lambda e: (e.get("seq") or 0, str(e.get("hora") or "")))
-    clima = mec = almoco = operada_rel = 0.0
-    n_clima = n_mec = n_almoco = 0
-    n_clima_ab = n_mec_ab = 0
+    clima = mec = tec = almoco = operada_rel = 0.0
+    n_clima = n_mec = n_tec = n_almoco = 0
+    n_clima_ab = n_mec_ab = n_tec_ab = 0
 
     for i, ev in enumerate(evs):
         if i + 1 >= len(evs):
@@ -151,6 +210,8 @@ def _pares_turno(eventos: list[dict]) -> dict:
                 n_clima_ab += 1
             elif cod == "PARADA_MECANICA":
                 n_mec_ab += 1
+            elif cod == "PARADA_TECNICA":
+                n_tec_ab += 1
             continue
         nxt = evs[i + 1]
         dur = delta_horas_relogio(ev.get("hora"), nxt.get("hora"))
@@ -165,6 +226,9 @@ def _pares_turno(eventos: list[dict]) -> dict:
         elif cod == "PARADA_MECANICA" and ncod in FECHA_MEC:
             mec += dur
             n_mec += 1
+        elif cod == "PARADA_TECNICA" and ncod in FECHA_TEC:
+            tec += dur
+            n_tec += 1
         elif cod == "PARADA_ALMOCO" and ncod in FECHA_ALMOCO:
             almoco += dur
             n_almoco += 1
@@ -178,13 +242,16 @@ def _pares_turno(eventos: list[dict]) -> dict:
     return {
         "h_clima": round(clima, 2),
         "h_mecanica": round(mec, 2),
+        "h_tecnica": round(tec, 2),
         "h_almoco": round(almoco, 2),
         "h_operada_relogio": round(operada_rel, 2),
         "n_clima": n_clima,
         "n_mecanica": n_mec,
+        "n_tecnica": n_tec,
         "n_almoco": n_almoco,
         "n_clima_aberto": n_clima_ab,
         "n_mecanica_aberto": n_mec_ab,
+        "n_tecnica_aberto": n_tec_ab,
     }
 
 
@@ -340,8 +407,25 @@ def montar_medidas(bruto: dict, frotas_filtro: list[str] | None, operadores: lis
             t.get("horimetro_inicio_turno"),
             t.get("horimetro_fim_turno"),
         )
-        pares = _pares_turno(ev_por.get(tid, []))
+        evs_t = ev_por.get(tid, [])
+        pares = _pares_turno(evs_t)
         des = _desloc_turno(ds_por.get(tid, []))
+        hr_m_ini = hr_motor_inicio_turno(t.get("horimetro_inicio_turno"), evs_t, ds_por.get(tid, []))
+        hori = t.get("horimetro_inicio_turno")
+        horf = t.get("horimetro_fim_turno")
+        h_motor, _ = (
+            hora_operada_horimetro(hr_m_ini, horf) if t.get("status") == "ENCERRADO" else (None, None)
+        )
+        h_prod_hr = _soma_hr_produtiva_eventos(evs_t)
+        h_oci = round(
+            pares["h_clima"] + pares["h_mecanica"] + pares["h_tecnica"] + pares["h_almoco"],
+            2,
+        )
+        h_gap = (
+            round(h_motor - h_prod_hr - des.get("h_desloc_hr", 0), 2)
+            if h_motor is not None
+            else None
+        )
         linhas.append(
             {
                 "id_turno": tid,
@@ -350,9 +434,14 @@ def montar_medidas(bruto: dict, frotas_filtro: list[str] | None, operadores: lis
                 "operador": op,
                 "operacao": (t.get("operacao_nome") or "").strip(),
                 "status": t.get("status"),
-                "hori": t.get("horimetro_inicio_turno"),
-                "horf": t.get("horimetro_fim_turno"),
+                "hori": hori,
+                "horf": horf,
+                "hr_motor_ini": hr_m_ini,
                 "hora_operada_hr": h_hr if t.get("status") == "ENCERRADO" else None,
+                "hora_motor_hr": h_motor,
+                "h_produtiva_hr": h_prod_hr,
+                "h_ociosidade_relogio": h_oci,
+                "h_gap_motor_hr": h_gap,
                 "hr_invalido": motivo if t.get("status") == "ENCERRADO" else (
                     "turno aberto" if t.get("status") == "ABERTO" else None
                 ),
@@ -392,13 +481,20 @@ def montar_medidas(bruto: dict, frotas_filtro: list[str] | None, operadores: lis
     h_clima = float(df["h_clima"].fillna(0).sum())
     h_mec = float(df["h_mecanica"].fillna(0).sum())
     h_des = float(df["h_desloc"].fillna(0).sum())
+    h_des_hr = float(df["h_desloc_hr"].fillna(0).sum()) if "h_desloc_hr" in df.columns else 0.0
     h_alm = float(df["h_almoco"].fillna(0).sum())
     h_rel = float(df["h_operada_relogio"].fillna(0).sum())
+    h_oci = float(df["h_ociosidade_relogio"].fillna(0).sum()) if "h_ociosidade_relogio" in df.columns else 0.0
+    h_motor = float(enc["hora_motor_hr"].fillna(0).sum()) if "hora_motor_hr" in enc.columns else 0.0
+    h_prod_hr = float(df["h_produtiva_hr"].fillna(0).sum()) if "h_produtiva_hr" in df.columns else 0.0
+    h_tec = float(df["h_tecnica"].fillna(0).sum()) if "h_tecnica" in df.columns else 0.0
+    n_tec = int(df["n_tecnica"].sum()) if "n_tecnica" in df.columns else 0
 
     lit_comboio = float(df_ab.loc[df_ab["fonte"] == "COMBOIO", "litros"].sum()) if not df_ab.empty else 0.0
     lit_posto = float(df_ab.loc[df_ab["fonte"] == "POSTO", "litros"].sum()) if not df_ab.empty else 0.0
     lit_total = lit_comboio + lit_posto
-    lph = round(lit_total / hora_op, 1) if hora_op > 0 and lit_total > 0 else None
+    base_lph = h_motor if h_motor > 0 else hora_op
+    lph = round(lit_total / base_lph, 1) if base_lph > 0 and lit_total > 0 else None
 
     g_hr = enc.groupby("frota", dropna=False)["hora_operada_hr"].sum(min_count=1)
     g_n = df.groupby("frota").size()
@@ -456,9 +552,15 @@ def montar_medidas(bruto: dict, frotas_filtro: list[str] | None, operadores: lis
             "h_mecanica": round(h_mec, 1),
             "n_mecanica": int(df["n_mecanica"].sum()),
             "h_desloc": round(h_des, 1),
+            "h_desloc_hr": round(h_des_hr, 1),
             "n_desloc": int(df["n_desloc"].sum()),
             "h_almoco": round(h_alm, 1),
             "h_operada_relogio": round(h_rel, 1),
+            "h_ociosidade": round(h_oci, 1),
+            "hora_motor": round(h_motor, 1),
+            "h_produtiva_hr": round(h_prod_hr, 1),
+            "h_tecnica": round(h_tec, 1),
+            "n_tecnica": n_tec,
             "litros_comboio": round(lit_comboio, 0),
             "litros_posto": round(lit_posto, 0),
             "litros_total": round(lit_total, 0),
@@ -484,9 +586,15 @@ def _vazio() -> dict:
             "h_mecanica": 0,
             "n_mecanica": 0,
             "h_desloc": 0,
+            "h_desloc_hr": 0,
             "n_desloc": 0,
             "h_almoco": 0,
             "h_operada_relogio": 0,
+            "h_ociosidade": 0,
+            "hora_motor": 0,
+            "h_produtiva_hr": 0,
+            "h_tecnica": 0,
+            "n_tecnica": 0,
             "litros_comboio": 0,
             "litros_posto": 0,
             "litros_total": 0,
@@ -596,10 +704,16 @@ def carregar_medidas_api(
     h_clima = float(df["h_clima"].fillna(0).sum())
     h_mec = float(df["h_mecanica"].fillna(0).sum())
     h_des = float(df["h_desloc"].fillna(0).sum())
+    h_des_hr = float(df["h_desloc_hr"].fillna(0).sum()) if "h_desloc_hr" in df.columns else 0.0
     h_alm = float(df["h_almoco"].fillna(0).sum())
     h_rel = float(df["h_operada_relogio"].fillna(0).sum())
+    h_oci = float(df["h_ociosidade_relogio"].fillna(0).sum()) if "h_ociosidade_relogio" in df.columns else 0.0
+    h_motor = float(enc["hora_motor_hr"].fillna(0).sum()) if "hora_motor_hr" in enc.columns else 0.0
+    h_prod_hr = float(df["h_produtiva_hr"].fillna(0).sum()) if "h_produtiva_hr" in df.columns else 0.0
+    h_tec = float(df["h_tecnica"].fillna(0).sum()) if "h_tecnica" in df.columns else 0.0
     n_clima = int(df.get("n_clima", pd.Series([0])).fillna(0).sum())
     n_mec = int(df.get("n_mecanica", pd.Series([0])).fillna(0).sum())
+    n_tec = int(df.get("n_tecnica", pd.Series([0])).fillna(0).sum())
     n_des = int(df.get("n_desloc", pd.Series([0])).fillna(0).sum())
 
     fd = pd.DataFrame(fd_raw) if fd_raw else pd.DataFrame()
@@ -677,7 +791,8 @@ def carregar_medidas_api(
             )
         df_frota = pd.DataFrame(frota_rows)
 
-    lph = round(lit_total / hora_op, 1) if hora_op > 0 and lit_total > 0 else None
+    base_lph = h_motor if h_motor > 0 else hora_op
+    lph = round(lit_total / base_lph, 1) if base_lph > 0 and lit_total > 0 else None
     invalidos = enc[enc["hora_operada_hr"].isna()][
         ["id_turno", "data", "frota", "operador", "hori", "horf", "hr_invalido"]
     ].copy()
@@ -701,9 +816,15 @@ def carregar_medidas_api(
             "h_mecanica": round(h_mec, 1),
             "n_mecanica": n_mec,
             "h_desloc": round(h_des, 1),
+            "h_desloc_hr": round(h_des_hr, 1),
             "n_desloc": n_des,
             "h_almoco": round(h_alm, 1),
             "h_operada_relogio": round(h_rel, 1),
+            "h_ociosidade": round(h_oci, 1),
+            "hora_motor": round(h_motor, 1),
+            "h_produtiva_hr": round(h_prod_hr, 1),
+            "h_tecnica": round(h_tec, 1),
+            "n_tecnica": n_tec,
             "litros_comboio": round(lit_comboio, 0),
             "litros_posto": round(lit_posto, 0),
             "litros_total": round(lit_total, 0),
@@ -730,6 +851,83 @@ def carregar_medidas(
     if isinstance(out.get("turnos"), pd.DataFrame):
         out["kpis"].update(_custo_mo_turnos(sb, out["turnos"]))
     return out
+
+
+def _operador_bate_os(operador_os: str, operadores_filtro: list[str]) -> bool:
+    if not operadores_filtro:
+        return True
+    oos = (operador_os or "").strip().upper()
+    if not oos:
+        return False
+    for op in operadores_filtro:
+        oup = (op or "").strip().upper()
+        if not oup:
+            continue
+        primeiro = oup.split()[0]
+        if oos == primeiro or oos in oup or primeiro in oos:
+            return True
+    return False
+
+
+def carregar_kpi_ordem_servico(
+    sb,
+    d_ini: date,
+    d_fim: date,
+    frotas_filtro: list[str] | None = None,
+    operadores_filtro: list[str] | None = None,
+) -> dict:
+    """KPI oficina — ordem_servico com tempo_minutos > 0 (desde OS_OFICINA_DESDE)."""
+    d0 = max(d_ini, OS_OFICINA_DESDE)
+    if d0 > d_fim:
+        return {"qtd": 0, "horas": 0.0, "minutos": 0, "os": pd.DataFrame()}
+
+    d_fim_excl = d_fim + timedelta(days=1)
+
+    def apply(q):
+        q = q.gte("created_at", f"{d0.isoformat()}T00:00:00")
+        q = q.lt("created_at", f"{d_fim_excl.isoformat()}T00:00:00")
+        return q
+
+    rows = _fetch_paged(
+        sb,
+        "ordem_servico",
+        "numero_os,id_frota,tempo_minutos,operador,mecanico,created_at",
+        apply,
+    )
+    frota_set = {str(x).strip() for x in frotas_filtro} if frotas_filtro else None
+    items: list[dict] = []
+    minutos = 0
+    for r in rows:
+        tm = int(r.get("tempo_minutos") or 0)
+        if tm <= 0:
+            continue
+        frota = str(r.get("id_frota") or "").strip()
+        if frota_set is not None and frota not in frota_set:
+            continue
+        if not _operador_bate_os(str(r.get("operador") or ""), operadores_filtro or []):
+            continue
+        items.append(
+            {
+                "numero_os": r.get("numero_os"),
+                "id_frota": frota,
+                "operador": r.get("operador"),
+                "mecanico": r.get("mecanico"),
+                "tempo_minutos": tm,
+                "data": str(r.get("created_at", ""))[:10],
+            }
+        )
+        minutos += tm
+
+    df = pd.DataFrame(items)
+    if not df.empty:
+        df = df.sort_values(["data", "id_frota", "numero_os"], na_position="last")
+
+    return {
+        "qtd": len(items),
+        "horas": round(minutos / 60.0, 2),
+        "minutos": minutos,
+        "os": df,
+    }
 
 
 def datas_disponiveis(sb) -> tuple[date, date]:

@@ -275,7 +275,16 @@ def _altair_base(chart):
     )
 
 
-tab_pwa, tab_adub = st.tabs(["Operacional (PWA)", "Adubação 2026"])
+tab_pwa, tab_def, tab_adub = st.tabs(["Operacional (PWA)", "Defensivos (PWA)", "Adubação 2026"])
+
+with tab_def:
+    try:
+        from painel_defensivos import render_defensivos
+
+        render_defensivos(_cliente())
+    except Exception as exc:
+        st.error(f"Aba defensivos indisponível: {exc}")
+    render_footer("SIGCF | Defensivos PWA · vw_api_campo_defensivos_painel")
 
 with tab_adub:
     try:

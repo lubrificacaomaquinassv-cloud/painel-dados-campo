@@ -1,0 +1,20 @@
+# Copie para o repositório: .streamlit/config.toml
+# (no GitHub: "Add file" → nome da pasta .streamlit/config.toml)
+
+[theme]
+primaryColor = "#6fcf60"
+backgroundColor = "#0a1409"
+secondaryBackgroundColor = "#0f1f12"
+textColor = "#e8edd0"
+font = "sans serif"
+
+[server]
+headless = true
+enableCORS = false
+enableXsrfProtection = true
+
+[browser]
+gatherUsageStats = false
+
+[client]
+showEmailPrompt = false

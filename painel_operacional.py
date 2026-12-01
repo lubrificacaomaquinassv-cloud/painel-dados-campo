@@ -30,6 +30,7 @@ try:
         datas_disponiveis,
         fmt_br,
         fmt_moeda,
+        normalizar_periodo,
     )
 except ImportError:
     import importlib
@@ -43,6 +44,7 @@ except ImportError:
     datas_disponiveis = _pwa_medidas.datas_disponiveis
     fmt_br = _pwa_medidas.fmt_br
     fmt_moeda = _pwa_medidas.fmt_moeda
+    normalizar_periodo = _pwa_medidas.normalizar_periodo
 from sigcf_auth import exigir_acesso, logo_html
 from sigcf_theme import dark_table, inject_theme, render_footer, render_navbar
 
@@ -301,12 +303,10 @@ with tab_pwa:
             max_value=dmax,
         )
 
-    if isinstance(periodo, (list, tuple)) and len(periodo) == 2:
-        d_ini, d_fim = periodo
-    else:
-        d_ini = d_fim = periodo
+    d_ini, d_fim = normalizar_periodo(periodo, dmin, dmax)
+    d_ini_s, d_fim_s = d_ini.isoformat(), d_fim.isoformat()
 
-    _bruto_pre = _medidas_cache(str(d_ini), str(d_fim), tuple(), tuple())
+    _bruto_pre = _medidas_cache(d_ini_s, d_fim_s, tuple(), tuple())
     df_turnos_pre = _bruto_pre.get("turnos")
     if isinstance(df_turnos_pre, pd.DataFrame) and not df_turnos_pre.empty:
         frotas_all = sorted(df_turnos_pre["frota"].dropna().astype(str).unique())
@@ -339,14 +339,14 @@ with tab_pwa:
         st.cache_data.clear()
 
     med = _medidas_cache(
-        str(d_ini),
-        str(d_fim),
+        d_ini_s,
+        d_fim_s,
         tuple(frotas_sel),
         tuple(ops_sel),
     )
     os_k = _os_kpi_cache(
-        str(d_ini),
-        str(d_fim),
+        d_ini_s,
+        d_fim_s,
         tuple(frotas_sel),
         tuple(ops_sel),
     )

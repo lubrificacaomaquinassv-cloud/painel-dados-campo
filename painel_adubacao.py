@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Aba Adubação 2026 — mapa de polígonos + painel lateral (estilo Talhão & Área)."""
 from __future__ import annotations
 
@@ -10,9 +11,22 @@ import pandas as pd
 import streamlit as st
 
 try:
-    from pwa_medidas import fmt_br
+    from pwa_medidas import fmt_br, normalizar_periodo
 except ImportError:
     fmt_br = lambda v, d=1, suf="": f"{float(v):,.{d}f}{suf}"  # noqa: E731
+
+    def normalizar_periodo(periodo, dmin, dmax):  # noqa: ANN001
+        from datetime import date as _date
+
+        if isinstance(periodo, (list, tuple)):
+            datas = [d for d in periodo if isinstance(d, _date)]
+            if len(datas) >= 2:
+                return min(datas[0], datas[1]), max(datas[0], datas[1])
+            if len(datas) == 1:
+                return datas[0], dmax
+        if isinstance(periodo, _date):
+            return periodo, periodo
+        return dmin, dmax
 
 try:
     import folium
@@ -460,9 +474,9 @@ def render_adubacao(client, altair_base=None) -> None:
     r1, r2, r3, r4 = st.columns([1.05, 1.15, 1.05, 0.42])
     with r1:
         periodo = st.date_input("Período aplicação", value=(d0, d1), min_value=d0, max_value=d1)
-    d_ini, d_fim = (periodo[0], periodo[1]) if isinstance(periodo, (list, tuple)) and len(periodo) == 2 else (periodo, periodo)
+    d_ini, d_fim = normalizar_periodo(periodo, d0, d1)
 
-    dados = carregar_adubacao(client, str(d_ini), str(d_fim))
+    dados = carregar_adubacao(client, d_ini.isoformat(), d_fim.isoformat())
     apps, mapa = dados["apps"], dados["mapa"]
     poli = carregar_poligonos(client)
 

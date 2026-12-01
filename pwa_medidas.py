@@ -13,6 +13,7 @@ __all__ = [
     "montar_medidas",
     "carregar_kpi_ordem_servico",
     "datas_disponiveis",
+    "normalizar_periodo",
     "fmt_br",
     "fmt_moeda",
     "OS_OFICINA_DESDE",
@@ -28,6 +29,20 @@ import pandas as pd
 OS_OFICINA_DESDE = date(2026, 11, 9)
 
 HORIMETRO_MAX_H = 16.0
+
+
+def normalizar_periodo(periodo, dmin: date, dmax: date) -> tuple[date, date]:
+    """Intervalo do st.date_input — inclui tupla com 1 data (seleção incompleta no Cloud)."""
+    if isinstance(periodo, (list, tuple)):
+        datas = [d for d in periodo if isinstance(d, date)]
+        if len(datas) >= 2:
+            a, b = datas[0], datas[1]
+            return (min(a, b), max(a, b))
+        if len(datas) == 1:
+            return datas[0], dmax
+    if isinstance(periodo, date):
+        return periodo, periodo
+    return dmin, dmax
 PAGE = 1000
 
 # Próximo evento que fecha cada parada (relógio). Sem virada de dia:

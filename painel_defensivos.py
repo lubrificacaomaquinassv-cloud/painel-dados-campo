@@ -2,7 +2,6 @@
 """Aba Defensivos (PWA) — aplicações por turno/talhão via vw_api_campo_defensivos_painel."""
 from __future__ import annotations
 
-import html
 from datetime import date
 from io import BytesIO
 
@@ -50,9 +49,9 @@ def carregar_defensivos(_client, d_ini: str, d_fim: str) -> pd.DataFrame:
     )
     rows = q.data or []
     df = pd.DataFrame(rows)
-  if not df.empty and "data" in df.columns:
-    df["data"] = pd.to_datetime(df["data"], errors="coerce")
-  return df
+    if not df.empty and "data" in df.columns:
+        df["data"] = pd.to_datetime(df["data"], errors="coerce")
+    return df
 
 
 def _excel(df: pd.DataFrame) -> bytes:

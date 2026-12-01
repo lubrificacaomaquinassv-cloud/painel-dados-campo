@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Aba Adubação 2026 — mapa de polígonos + painel lateral (estilo Talhão & Área)."""
 from __future__ import annotations
 
@@ -92,17 +91,30 @@ ADUB_CSS = """
 
 
 def _pg_conn():
-    import tomllib
     import psycopg2
 
-    cfg = tomllib.load(open(_SECRETS, "rb"))["connections"]["supabase"]
+    cfg = None
+    try:
+        if hasattr(st, "secrets") and "connections" in st.secrets:
+            cfg = dict(st.secrets["connections"]["supabase"])
+    except Exception:
+        cfg = None
+    if not cfg and _SECRETS.is_file():
+        import tomllib
+
+        cfg = dict(tomllib.load(open(_SECRETS, "rb"))["connections"]["supabase"])
+    if not cfg:
+        raise RuntimeError(
+            "Sem conexão Postgres. No Streamlit Cloud use a view vw_adubacao_mapa_geojson "
+            "(API Supabase) ou adicione [connections.supabase] nos Secrets."
+        )
     return psycopg2.connect(
         host=cfg["host"],
-        port=cfg["port"],
+        port=int(cfg.get("port") or 5432),
         database=cfg["database"],
         user=cfg["username"],
         password=cfg["password"],
-        sslmode="require",
+        sslmode=str(cfg.get("sslmode") or "require"),
     )
 
 
@@ -131,9 +143,41 @@ def carregar_adubacao(_client, d_ini: str, d_fim: str) -> dict:
     return {"apps": apps, "mapa": mapa}
 
 
+def _normaliza_poligonos_df(rows: list) -> pd.DataFrame:
+    if not rows:
+        return pd.DataFrame()
+    out = []
+    for r in rows:
+        row = dict(r)
+        gj = row.get("geojson")
+        if gj is not None and not isinstance(gj, str):
+            row["geojson"] = json.dumps(gj, ensure_ascii=False)
+        out.append(row)
+    return pd.DataFrame(out)
+
+
 @st.cache_data(ttl=300)
-def carregar_poligonos(_dummy: str = "v1") -> pd.DataFrame:
-    """GeoJSON via Postgres (views PostgREST não expõem geom)."""
+def carregar_poligonos(_client, _rev: str = "v2") -> pd.DataFrame:
+    """Polígonos: API Supabase (Cloud) → fallback Postgres direto."""
+    cols = (
+        "talhao_codigo,talhao_label,projeto_carga,status_mapa,"
+        "n_aplicacoes_2026,ultima_data,kg_total_sum,area_floresta_ha,geojson"
+    )
+    if _client is not None:
+        try:
+            q = (
+                _client.table("vw_adubacao_mapa_geojson")
+                .select(cols)
+                .eq("ano", 2026)
+                .limit(500)
+                .execute()
+            )
+            df = _normaliza_poligonos_df(q.data or [])
+            if not df.empty:
+                return df
+        except Exception as ex:
+            st.session_state["adub_poli_api_err"] = str(ex)
+
     import psycopg2.extras
 
     sql = """
@@ -141,14 +185,15 @@ def carregar_poligonos(_dummy: str = "v1") -> pd.DataFrame:
            n_aplicacoes_2026, ultima_data, kg_total_sum, area_floresta_ha,
            geojson::text AS geojson
     FROM public.vw_adubacao_mapa_geojson
-  """
+    """
     try:
         with _pg_conn() as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
                 cur.execute(sql)
                 rows = cur.fetchall()
         return pd.DataFrame(rows)
-    except Exception:
+    except Exception as ex:
+        st.session_state["adub_poli_pg_err"] = str(ex)
         return pd.DataFrame()
 
 
@@ -324,14 +369,20 @@ def _folium_mapa(df: pd.DataFrame, apps: pd.DataFrame, sel_cod: str | None = Non
     kg_max = max(vals) if vals else 0.0
 
     m = folium.Map(
-        tiles=_TILE_SAT,
-        attr=_TILE_ATTR,
+        tiles="OpenStreetMap",
         zoom_control=True,
         location=[-22.05, -50.55],
         zoom_start=12,
         control_scale=True,
         prefer_canvas=True,
     )
+    folium.TileLayer(
+        tiles=_TILE_SAT,
+        attr=_TILE_ATTR,
+        name="Satélite Esri",
+        overlay=False,
+        control=True,
+    ).add_to(m)
     for _, row in df.iterrows():
         try:
             gj = json.loads(row["geojson"]) if isinstance(row["geojson"], str) else row["geojson"]
@@ -373,7 +424,13 @@ def _folium_mapa(df: pd.DataFrame, apps: pd.DataFrame, sel_cod: str | None = Non
                         )
                     ),
                 ).add_to(m)
-    m.fit_bounds(m.get_bounds(), padding=(28, 28))
+    folium.LayerControl(collapsed=True).add_to(m)
+    try:
+        b = m.get_bounds()
+        if b and len(b) == 2:
+            m.fit_bounds(b, padding=(28, 28))
+    except (ValueError, TypeError):
+        pass
     return m
 
 
@@ -407,7 +464,7 @@ def render_adubacao(client, altair_base=None) -> None:
 
     dados = carregar_adubacao(client, str(d_ini), str(d_fim))
     apps, mapa = dados["apps"], dados["mapa"]
-    poli = carregar_poligonos()
+    poli = carregar_poligonos(client)
 
     projetos = sorted(mapa["projeto_carga"].dropna().unique()) if not mapa.empty else []
     tipos = sorted(apps["tipo_aplicacao"].dropna().unique()) if not apps.empty else []
@@ -513,7 +570,14 @@ def render_adubacao(client, altair_base=None) -> None:
         if not _MAPA_OK:
             st.error("Instale: pip install folium streamlit-folium")
         elif poli.empty:
-            st.info("Polígonos indisponíveis — confira vw_adubacao_mapa_geojson e conexão Postgres.")
+            err = st.session_state.pop("adub_poli_api_err", None) or st.session_state.pop(
+                "adub_poli_pg_err", None
+            )
+            st.warning(
+                "Mapa sem polígonos — publique a view **vw_adubacao_mapa_geojson** no Supabase "
+                "(script 075) e confira SUPABASE_URL / SUPABASE_KEY no Cloud."
+                + (f" Detalhe: {err}" if err else "")
+            )
         else:
             m = _folium_mapa(poli, apps, sel_atual)
             if m is None:
